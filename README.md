@@ -1,26 +1,40 @@
-# Terraform AWS Hello World Web Handler
+# AWS USB Shield
 
-This project deploys a simple web handler to AWS using Terraform:
+This project deploys an API Gateway HTTP API backed by two Lambda functions
+(Python 3.12) and DynamoDB — one that handles requests and one that provides
+HTTP Basic Auth — to AWS.
 
-- AWS Lambda (Python 3.12)
-- API Gateway HTTP API
-- IAM role with basic Lambda logging permissions
+AWS resources created:
 
-## Prerequisites
+- API Gateway HTTP API with a `GET /` route
+- Lambda authorizer (Basic Auth credentials stored in DynamoDB)
+- Lambda handler (logs requests to DynamoDB)
+- Two DynamoDB tables: `credentials` and `log`
+- IAM roles with least-privilege policies
+
+Two deployment methods are provided; both produce identical infrastructure.
+
+---
+
+## Option 1 — Terraform
+
+### Prerequisites
 
 - Terraform >= 1.5
-- AWS credentials configured (for example via `aws configure`)
-- Permission to create Lambda, IAM, and API Gateway resources
+- AWS credentials configured (e.g. `aws configure`)
 
-## Files
+### Files
 
-- `main.tf`: infrastructure resources
-- `variables.tf`: configurable values
-- `outputs.tf`: deployment outputs
-- `lambda/handler.py`: Hello world handler code
-- `terraform.tfvars.example`: sample variable overrides
+| File | Description |
+|------|-------------|
+| `main.tf` | All infrastructure resources |
+| `variables.tf` | Configurable values |
+| `outputs.tf` | Deployment outputs |
+| `lambda/handler.py` | Request handler Lambda |
+| `lambda/auth.py` | Basic Auth authorizer Lambda |
+| `terraform.tfvars.example` | Sample variable overrides |
 
-## Deploy
+### Deploy
 
 ```bash
 terraform init
@@ -28,36 +42,117 @@ terraform plan
 terraform apply
 ```
 
-After apply, Terraform prints:
+After apply, Terraform prints `api_url` and `hello_endpoint`.
 
-- `api_url`
-- `hello_endpoint`
-
-Test the endpoint:
+Test the endpoint (add a credential item to the DynamoDB credentials table first):
 
 ```bash
-curl "$(terraform output -raw hello_endpoint)"
+curl -u <user>:<pass> "$(terraform output -raw hello_endpoint)"
 ```
 
-Expected response:
-
-```json
-{
-  "message": "Hello world from AWS Lambda via Terraform!",
-  "path": "/",
-  "method": "GET"
-}
-```
-
-## Customize
-
-Set variables at apply time:
+### Customize
 
 ```bash
-terraform apply -var="aws_region=us-west-2" -var="project_name=my-hello-app"
+terraform apply -var="aws_region=us-west-2" -var="project_name=my-app"
 ```
 
-Or create a `terraform.tfvars` file.
+Or create a `terraform.tfvars` file (see `terraform.tfvars.example`).
+
+### Destroy
+
+```bash
+terraform destroy
+```
+
+---
+
+## Option 2 — AWS CloudFormation
+
+### Prerequisites
+
+- AWS CLI v2 with credentials configured (e.g. `aws configure`)
+- Permissions to create Lambda, IAM, API Gateway, and DynamoDB resources
+
+### Files
+
+| File | Description |
+|------|-------------|
+| `cloudformation/template.yaml` | CloudFormation template (all resources) |
+| `cloudformation/deploy.sh` | Deploy script for Linux / macOS |
+| `cloudformation/deploy.ps1` | Deploy script for Windows |
+
+### Deploy
+
+**Linux / macOS:**
+
+```bash
+chmod +x cloudformation/deploy.sh
+./cloudformation/deploy.sh [stack-name] [region] [project-name]
+# defaults: aws-usb-shield  us-east-1  hello-world-web
+```
+
+**Windows (PowerShell):**
+
+```powershell
+.\cloudformation\deploy.ps1 [-StackName <name>] [-Region <region>] [-ProjectName <name>]
+```
+
+**Or deploy manually with the AWS CLI (requires an S3 bucket for packaging):**
+
+```bash
+# 1. Package the Lambda code to S3
+aws cloudformation package \
+  --template-file cloudformation/template.yaml \
+  --s3-bucket YOUR_S3_BUCKET_NAME \
+  --output-template-file cloudformation/packaged.yaml
+
+# 2. Deploy the packaged template
+aws cloudformation deploy \
+  --template-file cloudformation/packaged.yaml \
+  --stack-name aws-usb-shield \
+  --region us-east-1 \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides ProjectName=hello-world-web
+```
+
+After deployment, retrieve the endpoint:
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name aws-usb-shield \
+  --query "Stacks[0].Outputs" \
+  --output table
+```
+
+Test the endpoint (add a credential item to the DynamoDB credentials table first):
+
+```bash
+curl -u <user>:<pass> "<HelloEndpoint value>"
+```
+
+### Customize
+
+Pass `--parameter-overrides ProjectName=my-app` to the deploy command, or edit
+`cloudformation/template.yaml` directly.
+
+### Destroy
+
+```bash
+aws cloudformation delete-stack --stack-name aws-usb-shield --region us-east-1
+```
+
+---
+
+## Adding credentials
+
+Both deployment methods use the same DynamoDB `<project-name>-credentials` table.
+Add a user with the AWS CLI:
+
+```bash
+aws dynamodb put-item \
+  --table-name hello-world-web-credentials \
+  --item '{"username": {"S": "admin"}, "password": {"S": "secret"}}'
+```
 
 ## Cleanup
 

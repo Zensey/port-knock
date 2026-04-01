@@ -1,0 +1,98 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AWS USB Shield - API Gateway HTTP API with Lambda handler and Basic Auth
+  (CloudFormation alternative deployment)
+Parameters:
+  ProjectName:
+    Type: String
+    Default: hello-world-web
+    Description: Prefix used for naming AWS resources
+Resources:
+  CredentialsTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      TableName:
+        Fn::Sub: ${ProjectName}-credentials
+      PrimaryKey:
+        Name: username
+        Type: String
+  LogTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      TableName:
+        Fn::Sub: ${ProjectName}-log
+      PrimaryKey:
+        Name: id
+        Type: String
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        DefaultAuthorizer: BasicAuthAuthorizer
+        Authorizers:
+          BasicAuthAuthorizer:
+            FunctionArn:
+              Fn::GetAtt:
+              - AuthFunction
+              - Arn
+            AuthorizerPayloadFormatVersion: '2.0'
+            EnableSimpleResponses: true
+            Identity:
+              Headers:
+              - Authorization
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${ProjectName}-auth
+      Handler: auth.handler
+      Runtime: python3.12
+      CodeUri: s3://cfn-assets-431020921368-us-east-1/aws-usb-shield/35ec82e537817673852d2e5dd03beb41
+      Environment:
+        Variables:
+          CREDENTIALS_TABLE_NAME:
+            Ref: CredentialsTable
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: CredentialsTable
+  HandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${ProjectName}-handler
+      Handler: handler.handler
+      Runtime: python3.12
+      CodeUri: s3://cfn-assets-431020921368-us-east-1/aws-usb-shield/35ec82e537817673852d2e5dd03beb41
+      Environment:
+        Variables:
+          LOG_TABLE_NAME:
+            Ref: LogTable
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: LogTable
+      Events:
+        RootGetRoute:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Path: /api
+            Method: ANY
+  AuthFunctionInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Ref: AuthFunction
+      Principal: apigateway.amazonaws.com
+Outputs:
+  ApiUrl:
+    Description: Invoke URL for the deployed HTTP API
+    Value:
+      Fn::Sub: https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/
+  HelloEndpoint:
+    Description: The full URL for the api endpoint
+    Value:
+      Fn::Sub: https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/api
