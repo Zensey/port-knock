@@ -1,8 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  AWS USB Shield - API Gateway HTTP API with Lambda handler and Basic Auth
-  (CloudFormation alternative deployment)
+  AWS USB Shield - API Gateway HTTP API with Go Lambda handler and Cognito Auth
 
 Parameters:
   ProjectName:
@@ -12,8 +11,7 @@ Parameters:
 
 Resources:
 
-  # ── DynamoDB Tables ──────────────────────────────────────────────────────────
-
+  # -- DynamoDB Tables --------------------------------------------------------
   CredentialsTable:
     Type: AWS::Serverless::SimpleTable
     Properties:
@@ -30,71 +28,105 @@ Resources:
         Name: id
         Type: String
 
-  # ── API Gateway HTTP API ──────────────────────────────────────────────────────
+  # -- Cognito User Pool ------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${ProjectName}-user-pool"
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
 
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "${ProjectName}-client"
+      UserPoolId: !Ref UserPool
+      GenerateSecret: true
+      SupportedIdentityProviders:
+        - COGNITO
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - email
+        - openid
+        - profile
+      AllowedOAuthFlowsUserPoolClient: true
+      CallbackURLs:
+        - !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/callback"
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub "${ProjectName}-auth-${AWS::AccountId}"
+      UserPoolId: !Ref UserPool
+
+  # -- API Gateway HTTP API --------------------------------------------------
   HttpApi:
-    Type: AWS::Serverless::HttpApi
+    Type: AWS::ApiGatewayV2::Api
     Properties:
-      Auth:
-        DefaultAuthorizer: BasicAuthAuthorizer
-        Authorizers:
-          BasicAuthAuthorizer:
-            FunctionArn: !GetAtt AuthFunction.Arn
-            AuthorizerPayloadFormatVersion: '2.0'
-            EnableSimpleResponses: true
-            Identity:
-              Headers:
-                - Authorization
+      Name: !Sub "${ProjectName}-api"
+      ProtocolType: HTTP
 
-  # ── Lambda Functions ─────────────────────────────────────────────────────────
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
 
-  AuthFunction:
+  # -- Lambda Functions ------------------------------------------------------
+  GoHandler:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
     Properties:
-      FunctionName: !Sub "${ProjectName}-auth"
-      Handler: auth.handler
-      Runtime: python3.12
-      CodeUri: ../lambda
+      FunctionName: !Sub "${ProjectName}-go-handler"
+      Runtime: provided.al2023
+      Handler: bootstrap
+      CodeUri: ../lambda-go/
+      Architectures:
+        - arm64
       Environment:
         Variables:
-          CREDENTIALS_TABLE_NAME: !Ref CredentialsTable
-      Policies:
-        - DynamoDBReadPolicy:
-            TableName: !Ref CredentialsTable
-
-  HandlerFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: !Sub "${ProjectName}-handler"
-      Handler: handler.handler
-      Runtime: python3.12
-      CodeUri: ../lambda
-      Environment:
-        Variables:
+          COGNITO_DOMAIN: !Sub "https://${ProjectName}-auth-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+          CLIENT_ID: !Ref UserPoolClient
+          CLIENT_SECRET: !GetAtt UserPoolClient.ClientSecret
+          CALLBACK_URL: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/callback"
+          COGNITO_JWKS_URL: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/jwks.json"
           LOG_TABLE_NAME: !Ref LogTable
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref LogTable
-      Events:
-        RootGetRoute:
-          Type: HttpApi
-          Properties:
-            ApiId: !Ref HttpApi
-            Path: /api
-            Method: ANY
 
-  AuthFunctionInvokePermission:
+  GoHandlerIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GoHandler.Arn}/invocations"
+      PayloadFormatVersion: "2.0"
+
+  GoHandlerRouteDefault:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "$default"
+      Target: !Sub "integrations/${GoHandlerIntegration}"
+
+  GoHandlerPermission:
     Type: AWS::Lambda::Permission
     Properties:
+      FunctionName: !GetAtt GoHandler.Arn
       Action: lambda:InvokeFunction
-      FunctionName: !Ref AuthFunction
       Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
 
 Outputs:
   ApiUrl:
     Description: Invoke URL for the deployed HTTP API
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/"
 
-  HelloEndpoint:
-    Description: The full URL for the api endpoint
-    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/api"
