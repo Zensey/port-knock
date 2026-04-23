@@ -1,0 +1,13 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "aws-usb-shield"
+resolve_s3 = true
+s3_prefix = "aws-usb-shield"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "ProjectName=\"hello-world-web\""
+image_repositories = []
+
+[default.global.parameters]
+region = "us-east-1"

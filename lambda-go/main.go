@@ -6,9 +6,13 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/dynamodb"
 )
 
 func init() {
@@ -37,6 +41,10 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 		return handleLogin(req)
 	case "/callback":
 		return handleCallback(ctx, req)
+	case "/logout":
+		return handleLogout(req)
+	case "/logout__":
+		return handlePostLogout(req)
 	default:
 		return handleDefault(ctx, req)
 	}
@@ -97,6 +105,50 @@ func handleCallback(ctx context.Context, req events.APIGatewayV2HTTPRequest) (ev
 	}, nil
 }
 
+func handleLogout(req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
+	// Construct Cognito logout URL
+	cognitoDomain := os.Getenv("COGNITO_DOMAIN")
+	clientID := os.Getenv("CLIENT_ID")
+	logoutURL := os.Getenv("LOGOUT_URL") // Application's callback for post-logout
+
+	redirectLocation := "/login"
+	if cognitoDomain != "" && clientID != "" && logoutURL != "" {
+		redirectLocation = fmt.Sprintf("%s/logout?client_id=%s&logout_uri=%s", cognitoDomain, clientID, logoutURL)
+	}
+
+	// Clear the authentication token to securely log out the user
+	return events.APIGatewayV2HTTPResponse{
+		StatusCode: http.StatusFound,
+		Headers: map[string]string{
+			"Location": redirectLocation,
+		},
+		Cookies: []string{
+			"id_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+		},
+	}, nil
+}
+
+func handlePostLogout(req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
+	// After Cognito logs the user out, it redirects here.
+	// We can show a simple logged-out message, or redirect them back to the login page.
+	body := `
+		<html>
+			<head><title>Logged Out</title></head>
+			<body>
+				<h1>You have been successfully logged out.</h1>
+				<a href="/login">Click here to log in again</a>
+			</body>
+		</html>
+	`
+	return events.APIGatewayV2HTTPResponse{
+		StatusCode: 200,
+		Headers: map[string]string{
+			"Content-Type": "text/html",
+		},
+		Body: body,
+	}, nil
+}
+
 func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
 	idToken := getCookie(req, "id_token")
 	if idToken == "" {
@@ -126,7 +178,36 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 	// === Authorization Success ===
 	subject := parsedToken.Subject()
 	email, _ := parsedToken.Get("email")
-	
+	clientIP := req.RequestContext.HTTP.SourceIP
+
+	if clientIP != "" {
+		timestamp := time.Now().UTC().Format(time.RFC3339Nano)
+		sess, err := session.NewSession()
+		if err == nil {
+			svc := dynamodb.New(sess)
+			clientIpTable := os.Getenv("CLIENT_IP_TABLE_NAME")
+			if clientIpTable != "" {
+				_, err = svc.PutItem(&dynamodb.PutItemInput{
+					TableName: aws.String(clientIpTable),
+					Item: map[string]*dynamodb.AttributeValue{
+						"clientID": {
+							S: aws.String(subject),
+						},
+						"ip": {
+							S: aws.String(clientIP),
+						},
+						"timestamp": {
+							S: aws.String(timestamp),
+						},
+					},
+				})
+				if err != nil {
+					log.Printf("Failed to put client IP into dynamodb: %v", err)
+				}
+			}
+		}
+	}
+
 	// Simulated Business Logic for user resource
 	body := fmt.Sprintf(`
 		<html>
@@ -134,9 +215,13 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 			<body>
 				<h1>Welcome, %s</h1>
 				<p>Your authentication was successful! User Sub: %s</p>
+				<p>Your IP Address: %s</p>
+				<form action="/logout" method="POST">
+					<button type="submit">Logout</button>
+				</form>
 			</body>
 		</html>
-	`, email, subject)
+	`, email, subject, clientIP)
 
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: 200,

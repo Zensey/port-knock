@@ -28,6 +28,14 @@ Resources:
         Name: id
         Type: String
 
+  ClientIpTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      TableName: !Sub "${ProjectName}-client-ips"
+      PrimaryKey:
+        Name: clientID
+        Type: String
+
   # -- Cognito User Pool ------------------------------------------------------
   UserPool:
     Type: AWS::Cognito::UserPool
@@ -57,6 +65,8 @@ Resources:
       AllowedOAuthFlowsUserPoolClient: true
       CallbackURLs:
         - !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/callback"
+      LogoutURLs:
+        - !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/logout__"
 
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
@@ -96,11 +106,15 @@ Resources:
           CLIENT_ID: !Ref UserPoolClient
           CLIENT_SECRET: !GetAtt UserPoolClient.ClientSecret
           CALLBACK_URL: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/callback"
+          LOGOUT_URL: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/logout__"
           COGNITO_JWKS_URL: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/jwks.json"
           LOG_TABLE_NAME: !Ref LogTable
+          CLIENT_IP_TABLE_NAME: !Ref ClientIpTable
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref LogTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClientIpTable
 
   GoHandlerIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -124,6 +138,29 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
+
+  PollerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName: !Sub "${ProjectName}-poller"
+      Runtime: provided.al2023
+      Handler: bootstrap
+      CodeUri: ../lambda-go-poller/
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          CLIENT_IP_TABLE_NAME: !Ref ClientIpTable
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ClientIpTable
+      Events:
+        EveryFiveMinutes:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
 
 Outputs:
   ApiUrl:
