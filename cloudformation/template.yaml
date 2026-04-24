@@ -162,8 +162,20 @@ Resources:
           Properties:
             Schedule: rate(5 minutes)
 
+  # -- CloudWatch Log Groups -------------------------------------------------
+  GoHandlerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-go-handler"
+      RetentionInDays: 30
+
+  PollerFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-poller"
+      RetentionInDays: 30
+
 Outputs:
   ApiUrl:
     Description: Invoke URL for the deployed HTTP API
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/"
-

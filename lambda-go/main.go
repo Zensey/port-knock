@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 func init() {
@@ -132,14 +132,14 @@ func handlePostLogout(req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HT
 	// After Cognito logs the user out, it redirects here.
 	// We can show a simple logged-out message, or redirect them back to the login page.
 	body := `
-		<html>
-			<head><title>Logged Out</title></head>
-			<body>
-				<h1>You have been successfully logged out.</h1>
-				<a href="/login">Click here to log in again</a>
-			</body>
-		</html>
-	`
+        <html>
+        <head><title>Logged Out</title></head>
+        <body>
+            <h1>You have been successfully logged out.</h1>
+            <a href="/login">Click here to log in again</a>
+        </body>
+        </html>
+    `
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: 200,
 		Headers: map[string]string{
@@ -182,23 +182,17 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 
 	if clientIP != "" {
 		timestamp := time.Now().UTC().Format(time.RFC3339Nano)
-		sess, err := session.NewSession()
-		if err == nil {
-			svc := dynamodb.New(sess)
-			clientIpTable := os.Getenv("CLIENT_IP_TABLE_NAME")
-			if clientIpTable != "" {
-				_, err = svc.PutItem(&dynamodb.PutItemInput{
-					TableName: aws.String(clientIpTable),
-					Item: map[string]*dynamodb.AttributeValue{
-						"clientID": {
-							S: aws.String(subject),
-						},
-						"ip": {
-							S: aws.String(clientIP),
-						},
-						"timestamp": {
-							S: aws.String(timestamp),
-						},
+		clientIpTable := os.Getenv("CLIENT_IP_TABLE_NAME")
+		if clientIpTable != "" {
+			cfg, err := config.LoadDefaultConfig(ctx)
+			if err == nil {
+				svc := dynamodb.NewFromConfig(cfg)
+				_, err = svc.PutItem(ctx, &dynamodb.PutItemInput{
+					TableName: &clientIpTable,
+					Item: map[string]types.AttributeValue{
+						"clientID":  &types.AttributeValueMemberS{Value: subject},
+						"ip":        &types.AttributeValueMemberS{Value: clientIP},
+						"timestamp": &types.AttributeValueMemberS{Value: timestamp},
 					},
 				})
 				if err != nil {
@@ -210,18 +204,18 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 
 	// Simulated Business Logic for user resource
 	body := fmt.Sprintf(`
-		<html>
-			<head><title>AWS USB Shield Dashboard</title></head>
-			<body>
-				<h1>Welcome, %s</h1>
-				<p>Your authentication was successful! User Sub: %s</p>
-				<p>Your IP Address: %s</p>
-				<form action="/logout" method="POST">
-					<button type="submit">Logout</button>
-				</form>
-			</body>
-		</html>
-	`, email, subject, clientIP)
+        <html>
+		<head><title>AWS Port Knock service Dashboard</title></head>
+        <body>
+            <h1>Welcome, %s</h1>
+            <p>Your authentication was successful! User Sub: %s</p>
+            <p>Your IP Address: %s</p>
+            <form action="/logout" method="POST">
+            	<button type="submit">Logout</button>
+            </form>
+        </body>
+        </html>
+    `, email, subject, clientIP)
 
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: 200,

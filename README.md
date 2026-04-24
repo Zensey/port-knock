@@ -1,4 +1,4 @@
-# AWS USB Shield
+# AWS Knock Knock service
 
 ## install (first time)
 
