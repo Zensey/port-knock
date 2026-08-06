@@ -18,9 +18,9 @@ type Event struct {
 }
 
 func handler(ctx context.Context, event Event) (string, error) {
-	tableName := os.Getenv("CLIENT_IP_TABLE_NAME")
+	tableName := os.Getenv("SERVER_IP_TABLE_NAME")
 	if tableName == "" {
-		tableName = "client_ips"
+		tableName = "server_ips"
 	}
 
 	cfg, err := config.LoadDefaultConfig(ctx)
@@ -41,22 +41,29 @@ func handler(ctx context.Context, event Event) (string, error) {
 		return "", err
 	}
 
-	// log.Printf("Polled %d distinct client IPs from %s", len(result.Items), tableName)
+	// log.Printf("Polled %d distinct server IP records from %s", len(result.Items), tableName)
 	for _, item := range result.Items {
-		clientID := "unknown"
-		if attr, ok := item["clientID"]; ok {
+		subject := "unknown"
+		if attr, ok := item["subject"]; ok {
 			if s, ok := attr.(*types.AttributeValueMemberS); ok {
-				clientID = s.Value
+				subject = s.Value
 			}
 		}
-		ip := "unknown"
-		if attr, ok := item["ip"]; ok {
+		serverIPs := []string{}
+		if attr, ok := item["serverIPs"]; ok {
+			if ss, ok := attr.(*types.AttributeValueMemberSS); ok {
+				serverIPs = append(serverIPs, ss.Value...)
+			}
+		} else if attr, ok := item["serverIP"]; ok {
 			if s, ok := attr.(*types.AttributeValueMemberS); ok {
-				ip = s.Value
+				serverIPs = append(serverIPs, s.Value)
 			}
 		}
-		_, _ = clientID, ip
-		// log.Printf("Client: %s, IP: %s", clientID, ip)
+		if len(serverIPs) == 0 {
+			serverIPs = append(serverIPs, "unknown")
+		}
+		_, _ = subject, serverIPs
+		// log.Printf("Subject: %s, Server IPs: %v", subject, serverIPs)
 	}
 
 	return fmt.Sprintf("Polled successfully: %d items", len(result.Items)), nil

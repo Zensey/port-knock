@@ -36,6 +36,14 @@ Resources:
         Name: clientID
         Type: String
 
+  ServerIpTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      TableName: !Sub "${ProjectName}-server-ips"
+      PrimaryKey:
+        Name: subject
+        Type: String
+
   # -- Cognito User Pool ------------------------------------------------------
   UserPool:
     Type: AWS::Cognito::UserPool
@@ -110,11 +118,14 @@ Resources:
           COGNITO_JWKS_URL: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/jwks.json"
           LOG_TABLE_NAME: !Ref LogTable
           CLIENT_IP_TABLE_NAME: !Ref ClientIpTable
+          SERVER_IP_TABLE_NAME: !Ref ServerIpTable
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref LogTable
         - DynamoDBCrudPolicy:
             TableName: !Ref ClientIpTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ServerIpTable
 
   GoHandlerIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -152,10 +163,10 @@ Resources:
         - arm64
       Environment:
         Variables:
-          CLIENT_IP_TABLE_NAME: !Ref ClientIpTable
+          SERVER_IP_TABLE_NAME: !Ref ServerIpTable
       Policies:
         - DynamoDBReadPolicy:
-            TableName: !Ref ClientIpTable
+            TableName: !Ref ServerIpTable
       Events:
         EveryFiveMinutes:
           Type: Schedule

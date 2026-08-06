@@ -2,10 +2,15 @@
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -149,6 +154,182 @@ func handlePostLogout(req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HT
 	}, nil
 }
 
+func parseServerIPFromRequest(req events.APIGatewayV2HTTPRequest) string {
+	body := req.Body
+	if req.IsBase64Encoded {
+		decoded, err := base64.StdEncoding.DecodeString(req.Body)
+		if err != nil {
+			return ""
+		}
+		body = string(decoded)
+	}
+
+	values, err := url.ParseQuery(body)
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(values.Get("server_ip"))
+}
+
+func parseFormValues(req events.APIGatewayV2HTTPRequest) (url.Values, error) {
+	body := req.Body
+	if req.IsBase64Encoded {
+		decoded, err := base64.StdEncoding.DecodeString(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = string(decoded)
+	}
+
+	return url.ParseQuery(body)
+}
+
+func upsertClientIPRecord(ctx context.Context, tableName, subject, clientIP string) error {
+	if tableName == "" {
+		return nil
+	}
+
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
+	}
+
+	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
+	updateExpression := "SET #timestamp = :timestamp"
+	expressionAttributeNames := map[string]string{
+		"#timestamp": "timestamp",
+	}
+	expressionAttributeValues := map[string]types.AttributeValue{
+		":timestamp": &types.AttributeValueMemberS{Value: timestamp},
+	}
+
+	if clientIP == "" {
+		return nil
+	}
+
+	updateExpression += ", #ip = :ip"
+	expressionAttributeNames["#ip"] = "ip"
+	expressionAttributeValues[":ip"] = &types.AttributeValueMemberS{Value: clientIP}
+
+	svc := dynamodb.NewFromConfig(cfg)
+	_, err = svc.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &tableName,
+		Key: map[string]types.AttributeValue{
+			"clientID": &types.AttributeValueMemberS{Value: subject},
+		},
+		UpdateExpression:          &updateExpression,
+		ExpressionAttributeNames:  expressionAttributeNames,
+		ExpressionAttributeValues: expressionAttributeValues,
+	})
+	return err
+}
+
+func upsertServerIPRecord(ctx context.Context, tableName, subject, serverIP string) error {
+	if tableName == "" || subject == "" || serverIP == "" {
+		return nil
+	}
+
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
+	}
+
+	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
+	svc := dynamodb.NewFromConfig(cfg)
+	_, err = svc.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &tableName,
+		Key: map[string]types.AttributeValue{
+			"subject": &types.AttributeValueMemberS{Value: subject},
+		},
+		UpdateExpression: awsString("ADD #serverIPs :serverIPSet SET #timestamp = :timestamp"),
+		ExpressionAttributeNames: map[string]string{
+			"#serverIPs": "serverIPs",
+			"#timestamp": "timestamp",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":serverIPSet": &types.AttributeValueMemberSS{Value: []string{serverIP}},
+			":timestamp":   &types.AttributeValueMemberS{Value: timestamp},
+		},
+	})
+	return err
+}
+
+func deleteServerIPRecord(ctx context.Context, tableName, subject, serverIP string) error {
+	if tableName == "" || subject == "" || serverIP == "" {
+		return nil
+	}
+
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
+	}
+
+	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
+	svc := dynamodb.NewFromConfig(cfg)
+	_, err = svc.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &tableName,
+		Key: map[string]types.AttributeValue{
+			"subject": &types.AttributeValueMemberS{Value: subject},
+		},
+		UpdateExpression: awsString("DELETE #serverIPs :serverIPSet SET #timestamp = :timestamp"),
+		ExpressionAttributeNames: map[string]string{
+			"#serverIPs": "serverIPs",
+			"#timestamp": "timestamp",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":serverIPSet": &types.AttributeValueMemberSS{Value: []string{serverIP}},
+			":timestamp":   &types.AttributeValueMemberS{Value: timestamp},
+		},
+	})
+	return err
+}
+
+func getServerIPs(ctx context.Context, tableName, subject string) ([]string, error) {
+	if tableName == "" || subject == "" {
+		return []string{}, nil
+	}
+
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	svc := dynamodb.NewFromConfig(cfg)
+	out, err := svc.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: &tableName,
+		Key: map[string]types.AttributeValue{
+			"subject": &types.AttributeValueMemberS{Value: subject},
+		},
+		ConsistentRead: awsBool(true),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if out.Item == nil {
+		return []string{}, nil
+	}
+
+	serverIPs := []string{}
+	if attr, ok := out.Item["serverIPs"]; ok {
+		if ss, ok := attr.(*types.AttributeValueMemberSS); ok {
+			serverIPs = append(serverIPs, ss.Value...)
+		}
+	}
+
+	sort.Strings(serverIPs)
+	return serverIPs, nil
+}
+
+func awsBool(v bool) *bool {
+	return &v
+}
+
+func awsString(v string) *string {
+	return &v
+}
+
 func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
 	idToken := getCookie(req, "id_token")
 	if idToken == "" {
@@ -179,27 +360,80 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 	subject := parsedToken.Subject()
 	email, _ := parsedToken.Get("email")
 	clientIP := req.RequestContext.HTTP.SourceIP
+	statusMessage := ""
+	clientIpTable := os.Getenv("CLIENT_IP_TABLE_NAME")
+	serverIpTable := os.Getenv("SERVER_IP_TABLE_NAME")
+	serverIPs := []string{}
 
-	if clientIP != "" {
-		timestamp := time.Now().UTC().Format(time.RFC3339Nano)
-		clientIpTable := os.Getenv("CLIENT_IP_TABLE_NAME")
-		if clientIpTable != "" {
-			cfg, err := config.LoadDefaultConfig(ctx)
-			if err == nil {
-				svc := dynamodb.NewFromConfig(cfg)
-				_, err = svc.PutItem(ctx, &dynamodb.PutItemInput{
-					TableName: &clientIpTable,
-					Item: map[string]types.AttributeValue{
-						"clientID":  &types.AttributeValueMemberS{Value: subject},
-						"ip":        &types.AttributeValueMemberS{Value: clientIP},
-						"timestamp": &types.AttributeValueMemberS{Value: timestamp},
-					},
-				})
-				if err != nil {
-					log.Printf("Failed to put client IP into dynamodb: %v", err)
+	if req.RequestContext.HTTP.Method == http.MethodPost {
+		values, parseErr := parseFormValues(req)
+		if parseErr != nil {
+			statusMessage = "Invalid form payload"
+		} else {
+			action := strings.TrimSpace(values.Get("action"))
+			if action == "delete" {
+				deleteIP := strings.TrimSpace(values.Get("delete_ip"))
+				if deleteIP == "" {
+					statusMessage = "Server IP is required"
+				} else {
+					err = deleteServerIPRecord(ctx, serverIpTable, subject, deleteIP)
+					if err != nil {
+						log.Printf("Failed to delete server IP from dynamodb: %v", err)
+						statusMessage = "Failed to delete server IP"
+					} else {
+						statusMessage = "Server IP deleted"
+					}
+				}
+			} else {
+				serverIP := strings.TrimSpace(values.Get("server_ip"))
+				if serverIP == "" {
+					statusMessage = "Server IP is required"
+				} else {
+					err = upsertServerIPRecord(ctx, serverIpTable, subject, serverIP)
+					if err != nil {
+						log.Printf("Failed to store server IP into dynamodb: %v", err)
+						statusMessage = "Failed to save server IP"
+					} else {
+						statusMessage = "Server IP saved"
+					}
 				}
 			}
 		}
+	}
+
+	if clientIP != "" {
+		err = upsertClientIPRecord(ctx, clientIpTable, subject, clientIP)
+		if err != nil {
+			log.Printf("Failed to store client data into dynamodb: %v", err)
+		}
+	}
+
+	serverIPs, err = getServerIPs(ctx, serverIpTable, subject)
+	if err != nil {
+		log.Printf("Failed to read server IPs from dynamodb: %v", err)
+		if statusMessage == "" {
+			statusMessage = "Failed to load saved server IPs"
+		}
+		serverIPs = []string{}
+	}
+
+	serverIPListHTML := "<p>No server IPs saved yet.</p>"
+	if len(serverIPs) > 0 {
+		var b strings.Builder
+		b.WriteString("<ul>")
+		for _, ip := range serverIPs {
+			escapedIP := html.EscapeString(ip)
+			b.WriteString("<li>")
+			b.WriteString(escapedIP)
+			b.WriteString("<form style=\"display:inline\" action=\"/\" method=\"POST\">")
+			b.WriteString("<input type=\"hidden\" name=\"action\" value=\"delete\" />")
+			b.WriteString("<input type=\"hidden\" name=\"delete_ip\" value=\"")
+			b.WriteString(escapedIP)
+			b.WriteString("\" />")
+			b.WriteString("<button type=\"submit\">Delete</button></form></li>")
+		}
+		b.WriteString("</ul>")
+		serverIPListHTML = b.String()
 	}
 
 	// Simulated Business Logic for user resource
@@ -210,12 +444,21 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
             <h1>Welcome, %s</h1>
             <p>Your authentication was successful! User Sub: %s</p>
             <p>Your IP Address: %s</p>
+			<p>%s</p>
+			<h2>Saved server IPs</h2>
+			%s
+			<form action="/" method="POST">
+	            <input type="hidden" name="action" value="add" />
+	            <label for="server_ip">Your server IP</label>
+	            <input id="server_ip" name="server_ip" type="text" placeholder="203.0.113.10" required />
+	            <button type="submit">Save server IP</button>
+	        </form>
             <form action="/logout" method="POST">
             	<button type="submit">Logout</button>
             </form>
         </body>
         </html>
-    `, email, subject, clientIP)
+	`, email, subject, clientIP, statusMessage, serverIPListHTML)
 
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: 200,

@@ -1,5 +1,0 @@
-# Copy this file to terraform.tfvars and adjust values as needed.
-aws_region   = "us-east-1"
-project_name = "hello-world-web"
-
-
