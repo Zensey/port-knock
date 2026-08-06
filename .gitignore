@@ -3,3 +3,7 @@
 *.tfstate.*
 .terraform.lock.hcl
 build/
+
+# IoT client - keep real certs and connection config out of git
+iot-client/connection.json
+iot-client/certs/

@@ -11,6 +11,33 @@ Parameters:
 
 Resources:
 
+  # -- IoT Core Resources ----------------------------------------------------
+  IotThingType:
+    Type: AWS::IoT::ThingType
+    Properties:
+      ThingTypeName: !Sub "${ProjectName}-client"
+
+  IotClientPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: !Sub "${ProjectName}-client-policy"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:client/${!iot:ClientId}"
+          - Effect: Allow
+            Action:
+              - iot:Subscribe
+              - iot:Receive
+            Resource:
+              - !Sub "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/clients/${!iot:ClientId}/rules"
+              - !Sub "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/clients/${!iot:ClientId}/rules"
+          - Effect: Allow
+            Action: iot:Publish
+            Resource: !Sub "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/clients/${!iot:ClientId}/status"
+
   # -- DynamoDB Tables --------------------------------------------------------
   CredentialsTable:
     Type: AWS::Serverless::SimpleTable
@@ -26,6 +53,14 @@ Resources:
       TableName: !Sub "${ProjectName}-log"
       PrimaryKey:
         Name: id
+        Type: String
+
+  IotCertTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      TableName: !Sub "${ProjectName}-iot-certs"
+      PrimaryKey:
+        Name: subject
         Type: String
 
   ClientIpTable:
@@ -119,6 +154,9 @@ Resources:
           LOG_TABLE_NAME: !Ref LogTable
           CLIENT_IP_TABLE_NAME: !Ref ClientIpTable
           SERVER_IP_TABLE_NAME: !Ref ServerIpTable
+          IOT_CERT_TABLE_NAME: !Ref IotCertTable
+          IOT_THING_TYPE: !Ref IotThingType
+          IOT_POLICY_NAME: !Ref IotClientPolicy
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref LogTable
@@ -126,6 +164,19 @@ Resources:
             TableName: !Ref ClientIpTable
         - DynamoDBCrudPolicy:
             TableName: !Ref ServerIpTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref IotCertTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - iot:CreateThing
+                - iot:DescribeThing
+                - iot:CreateKeysAndCertificate
+                - iot:AttachThingPrincipal
+                - iot:AttachPolicy
+                - iot:ListThingPrincipals
+                - iot:DescribeEndpoint
+              Resource: "*"
 
   GoHandlerIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -190,3 +241,7 @@ Outputs:
   ApiUrl:
     Description: Invoke URL for the deployed HTTP API
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/"
+
+  IotClientPolicyName:
+    Description: AWS IoT policy attached to provisioned client certificates
+    Value: !Ref IotClientPolicy
