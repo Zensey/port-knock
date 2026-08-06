@@ -50,6 +50,8 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 		return handleLogout(req)
 	case "/logout__":
 		return handlePostLogout(req)
+	case "/iot-provision":
+		return handleIotProvision(ctx, req)
 	default:
 		return handleDefault(ctx, req)
 	}
@@ -456,9 +458,16 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
             <form action="/logout" method="POST">
             	<button type="submit">Logout</button>
             </form>
+            <hr/>
+            <h2>IoT Client Connection</h2>
+            <p>Download your device credentials to connect this server to AWS IoT Core via MQTT.</p>
+            <p>Your device will subscribe to <code>clients/%s/rules</code> to receive firewall rules.</p>
+            <form action="/iot-provision" method="GET">
+                <button type="submit">Download IoT credentials</button>
+            </form>
         </body>
         </html>
-	`, email, subject, clientIP, statusMessage, serverIPListHTML)
+	`, email, subject, clientIP, statusMessage, serverIPListHTML, subject)
 
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: 200,
