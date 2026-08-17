@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
+	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 )
 
 type iotCertRecord struct {
@@ -29,15 +30,38 @@ type iotCertRecord struct {
 	CreatedAt      string
 }
 
-func iotThingName(subject string) string {
+func iotThingName(subject, serverIP string) string {
 	// IoT Thing names must match [a-zA-Z0-9:_-]+
-	// Cognito subjects are UUIDs, so they are safe as-is.
-	return subject
+	// Cognito subjects are UUIDs, so they are safe as-is; server IPs use dots
+	// (and possibly colons for IPv6), so dots are swapped for dashes.
+	safeIP := strings.ReplaceAll(serverIP, ".", "-")
+	return subject + "_" + safeIP
 }
 
-// provisionIotClient creates (or returns existing) IoT Thing + certificate for a subject.
-// It stores cert metadata in DynamoDB so the certificate can be re-downloaded.
-func provisionIotClient(ctx context.Context, subject string) (*iotCertRecord, error) {
+// iotCertKey builds the DynamoDB primary key for a subject+serverIP pair.
+func iotCertKey(subject, serverIP string) string {
+	return subject + "#" + serverIP
+}
+
+// serverIPOwnedBySubject checks whether serverIP is one of the subject's saved servers.
+func serverIPOwnedBySubject(ctx context.Context, subject, serverIP string) (bool, error) {
+	serverIpTable := os.Getenv("SERVER_IP_TABLE_NAME")
+	ownedIPs, err := getServerIPs(ctx, serverIpTable, subject)
+	if err != nil {
+		return false, err
+	}
+	for _, ip := range ownedIPs {
+		if ip == serverIP {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// provisionIotClient creates (or returns existing) IoT Thing + certificate for a
+// specific server belonging to a subject. Each server gets its own Thing,
+// certificate/key pair, and DynamoDB record so it can be re-downloaded.
+func provisionIotClient(ctx context.Context, subject, serverIP string) (*iotCertRecord, error) {
 	certTableName := os.Getenv("IOT_CERT_TABLE_NAME")
 	thingTypeName := os.Getenv("IOT_THING_TYPE")
 	policyName := os.Getenv("IOT_POLICY_NAME")
@@ -59,14 +83,15 @@ func provisionIotClient(ctx context.Context, subject string) (*iotCertRecord, er
 	}
 	endpoint := *endpointOut.EndpointAddress
 
-	thingName := iotThingName(subject)
+	thingName := iotThingName(subject, serverIP)
+	certKey := iotCertKey(subject, serverIP)
 
 	// Check DynamoDB for an existing cert record.
 	if certTableName != "" {
 		getOut, err := ddbSvc.GetItem(ctx, &dynamodb.GetItemInput{
 			TableName: &certTableName,
 			Key: map[string]types.AttributeValue{
-				"subject": &types.AttributeValueMemberS{Value: subject},
+				"id": &types.AttributeValueMemberS{Value: certKey},
 			},
 			ConsistentRead: awsBool(true),
 		})
@@ -147,7 +172,9 @@ func provisionIotClient(ctx context.Context, subject string) (*iotCertRecord, er
 		_, err = ddbSvc.PutItem(ctx, &dynamodb.PutItemInput{
 			TableName: &certTableName,
 			Item: map[string]types.AttributeValue{
+				"id":             &types.AttributeValueMemberS{Value: certKey},
 				"subject":        &types.AttributeValueMemberS{Value: subject},
+				"serverIP":       &types.AttributeValueMemberS{Value: serverIP},
 				"certificateArn": &types.AttributeValueMemberS{Value: rec.CertificateArn},
 				"certificatePem": &types.AttributeValueMemberS{Value: rec.CertificatePem},
 				"privateKey":     &types.AttributeValueMemberS{Value: rec.PrivateKey},
@@ -202,8 +229,8 @@ func buildCertBundle(rec *iotCertRecord) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// handleIotProvision provisions an IoT Thing + certificate for the authenticated user
-// and returns a ZIP bundle with the credentials.
+// handleIotProvision provisions an IoT Thing + certificate for a specific server
+// belonging to the authenticated user, and returns a ZIP bundle with the credentials.
 func handleIotProvision(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
 	idToken := getCookie(req, "id_token")
 	if idToken == "" {
@@ -224,9 +251,23 @@ func handleIotProvision(ctx context.Context, req events.APIGatewayV2HTTPRequest)
 
 	subject := parsedToken.Subject()
 
-	rec, err := provisionIotClient(ctx, subject)
+	serverIP := strings.TrimSpace(req.QueryStringParameters["server_ip"])
+	if serverIP == "" {
+		return events.APIGatewayV2HTTPResponse{StatusCode: 400, Body: "server_ip query parameter is required"}, nil
+	}
+
+	owned, err := serverIPOwnedBySubject(ctx, subject, serverIP)
 	if err != nil {
-		log.Printf("IoT provisioning failed for subject %s: %v", subject, err)
+		log.Printf("Failed to load server IPs for subject %s: %v", subject, err)
+		return events.APIGatewayV2HTTPResponse{StatusCode: 500, Body: "Failed to verify server ownership"}, nil
+	}
+	if !owned {
+		return events.APIGatewayV2HTTPResponse{StatusCode: 404, Body: "Unknown server IP"}, nil
+	}
+
+	rec, err := provisionIotClient(ctx, subject, serverIP)
+	if err != nil {
+		log.Printf("IoT provisioning failed for subject %s server %s: %v", subject, serverIP, err)
 		return events.APIGatewayV2HTTPResponse{
 			StatusCode: 500,
 			Body:       "IoT provisioning failed. Please try again later.",
@@ -243,10 +284,92 @@ func handleIotProvision(ctx context.Context, req events.APIGatewayV2HTTPRequest)
 		StatusCode: http.StatusOK,
 		Headers: map[string]string{
 			"Content-Type":        "application/zip",
-			"Content-Disposition": fmt.Sprintf("attachment; filename=\"iot-client-%s.zip\"", rec.ThingName[:8]),
+			"Content-Disposition": fmt.Sprintf("attachment; filename=\"iot-client-%s.zip\"", rec.ThingName),
 		},
 		Body:            base64.StdEncoding.EncodeToString(zipData),
 		IsBase64Encoded: true,
+	}, nil
+}
+
+// publishTestMessage publishes a retained "test" message to a thing's rules topic,
+// so a reconnecting device picks it up even if it was offline when this was sent.
+func publishTestMessage(ctx context.Context, thingName string) error {
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	iotSvc := iot.NewFromConfig(cfg)
+	endpointOut, err := iotSvc.DescribeEndpoint(ctx, &iot.DescribeEndpointInput{
+		EndpointType: awsString("iot:Data-ATS"),
+	})
+	if err != nil {
+		return fmt.Errorf("describe endpoint: %w", err)
+	}
+	dataEndpoint := "https://" + *endpointOut.EndpointAddress
+
+	dataSvc := iotdataplane.NewFromConfig(cfg, func(o *iotdataplane.Options) {
+		o.BaseEndpoint = &dataEndpoint
+	})
+
+	topic := fmt.Sprintf("clients/%s/rules", thingName)
+	_, err = dataSvc.Publish(ctx, &iotdataplane.PublishInput{
+		Topic:   &topic,
+		Payload: []byte("test"),
+		Qos:     1,
+		Retain:  true,
+	})
+	if err != nil {
+		return fmt.Errorf("publish: %w", err)
+	}
+	return nil
+}
+
+// handleIotPing sends a "test" message to a specific server's rules topic so the
+// operator can confirm the device is receiving updates.
+func handleIotPing(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
+	idToken := getCookie(req, "id_token")
+	if idToken == "" {
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusFound,
+			Headers:    map[string]string{"Location": "/login"},
+		}, nil
+	}
+
+	parsedToken, err := validateToken(ctx, idToken)
+	if err != nil {
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusFound,
+			Headers:    map[string]string{"Location": "/login"},
+			Cookies:    []string{"id_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"},
+		}, nil
+	}
+
+	subject := parsedToken.Subject()
+
+	serverIP := strings.TrimSpace(req.QueryStringParameters["server_ip"])
+	if serverIP == "" {
+		return events.APIGatewayV2HTTPResponse{StatusCode: 400, Body: "server_ip query parameter is required"}, nil
+	}
+
+	owned, err := serverIPOwnedBySubject(ctx, subject, serverIP)
+	if err != nil {
+		log.Printf("Failed to load server IPs for subject %s: %v", subject, err)
+		return events.APIGatewayV2HTTPResponse{StatusCode: 500, Body: "Failed to verify server ownership"}, nil
+	}
+	if !owned {
+		return events.APIGatewayV2HTTPResponse{StatusCode: 404, Body: "Unknown server IP"}, nil
+	}
+
+	thingName := iotThingName(subject, serverIP)
+	if err := publishTestMessage(ctx, thingName); err != nil {
+		log.Printf("Ping failed for thing %s: %v", thingName, err)
+		return events.APIGatewayV2HTTPResponse{StatusCode: 500, Body: "Failed to send ping"}, nil
+	}
+
+	return events.APIGatewayV2HTTPResponse{
+		StatusCode: http.StatusFound,
+		Headers:    map[string]string{"Location": "/"},
 	}, nil
 }
 

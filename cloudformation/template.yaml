@@ -58,9 +58,9 @@ Resources:
   IotCertTable:
     Type: AWS::Serverless::SimpleTable
     Properties:
-      TableName: !Sub "${ProjectName}-iot-certs"
+      TableName: !Sub "${ProjectName}-iot-certs-v2"
       PrimaryKey:
-        Name: subject
+        Name: id
         Type: String
 
   ClientIpTable:
@@ -177,6 +177,12 @@ Resources:
                 - iot:ListThingPrincipals
                 - iot:DescribeEndpoint
               Resource: "*"
+        - Statement:
+            - Effect: Allow
+              Action:
+                - iot:Publish
+                - iot:RetainPublish
+              Resource: !Sub "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/clients/*/rules"
 
   GoHandlerIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -201,40 +207,11 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
 
-  PollerFunction:
-    Type: AWS::Serverless::Function
-    Metadata:
-      BuildMethod: makefile
-    Properties:
-      FunctionName: !Sub "${ProjectName}-poller"
-      Runtime: provided.al2023
-      Handler: bootstrap
-      CodeUri: ../lambda-go-poller/
-      Architectures:
-        - arm64
-      Environment:
-        Variables:
-          SERVER_IP_TABLE_NAME: !Ref ServerIpTable
-      Policies:
-        - DynamoDBReadPolicy:
-            TableName: !Ref ServerIpTable
-      Events:
-        EveryFiveMinutes:
-          Type: Schedule
-          Properties:
-            Schedule: rate(5 minutes)
-
   # -- CloudWatch Log Groups -------------------------------------------------
   GoHandlerLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ProjectName}-go-handler"
-      RetentionInDays: 30
-
-  PollerFunctionLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub "/aws/lambda/${ProjectName}-poller"
       RetentionInDays: 30
 
 Outputs:

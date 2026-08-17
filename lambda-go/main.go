@@ -52,6 +52,8 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 		return handlePostLogout(req)
 	case "/iot-provision":
 		return handleIotProvision(ctx, req)
+	case "/iot-ping":
+		return handleIotPing(ctx, req)
 	default:
 		return handleDefault(ctx, req)
 	}
@@ -427,6 +429,18 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 			escapedIP := html.EscapeString(ip)
 			b.WriteString("<li>")
 			b.WriteString(escapedIP)
+			b.WriteString("<form style=\"display:inline\" action=\"/iot-provision\" method=\"GET\">")
+			b.WriteString("<input type=\"hidden\" name=\"server_ip\" value=\"")
+			b.WriteString(escapedIP)
+			b.WriteString("\" />")
+			b.WriteString("<button type=\"submit\">Download IoT credentials</button></form>")
+
+			b.WriteString("<form style=\"display:inline\" action=\"/iot-ping\" method=\"GET\">")
+			b.WriteString("<input type=\"hidden\" name=\"server_ip\" value=\"")
+			b.WriteString(escapedIP)
+			b.WriteString("\" />")
+			b.WriteString("<button type=\"submit\">Ping</button></form>")
+
 			b.WriteString("<form style=\"display:inline\" action=\"/\" method=\"POST\">")
 			b.WriteString("<input type=\"hidden\" name=\"action\" value=\"delete\" />")
 			b.WriteString("<input type=\"hidden\" name=\"delete_ip\" value=\"")
@@ -444,7 +458,7 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
 		<head><title>AWS Port Knock service Dashboard</title></head>
         <body>
             <h1>Welcome, %s</h1>
-            <p>Your authentication was successful! User Sub: %s</p>
+            <p>User Sub: %s</p>
             <p>Your IP Address: %s</p>
 			<p>%s</p>
 			<h2>Saved server IPs</h2>
@@ -458,16 +472,9 @@ func handleDefault(ctx context.Context, req events.APIGatewayV2HTTPRequest) (eve
             <form action="/logout" method="POST">
             	<button type="submit">Logout</button>
             </form>
-            <hr/>
-            <h2>IoT Client Connection</h2>
-            <p>Download your device credentials to connect this server to AWS IoT Core via MQTT.</p>
-            <p>Your device will subscribe to <code>clients/%s/rules</code> to receive firewall rules.</p>
-            <form action="/iot-provision" method="GET">
-                <button type="submit">Download IoT credentials</button>
-            </form>
         </body>
         </html>
-	`, email, subject, clientIP, statusMessage, serverIPListHTML, subject)
+	`, email, subject, clientIP, statusMessage, serverIPListHTML)
 
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: 200,
